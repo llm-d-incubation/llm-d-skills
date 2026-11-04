@@ -4,7 +4,7 @@
     {
       "id": 1,
       "prompt": "Run a quick benchmark against the optimized-baseline stack I deployed in namespace llm-d-test.",
-      "expected_output": "Verifies or installs the llmdbenchmark CLI non-interactively, finds the router release and the llm-d.ai/guide label to set GUIDE_NAME=optimized-baseline, resolves ENDPOINT_URL from the optimized-baseline-epp ClusterIP with GATEWAY_CLASS=standalone, confirms the model name through /v1/models from inside the cluster, checks CPU headroom and the StorageClass (adds --set harness.resources.* and --no-pvc when needed), runs inference-perf with sanity_random.yaml without --analyze, collects modelserver container logs into results/vllm-logs, and prints the per-stage table with summarize-results.py.",
+      "expected_output": "Verifies or installs the llmdbenchmark CLI non-interactively, finds the router release and the llm-d.ai/guide label to set GUIDE_NAME=optimized-baseline, resolves ENDPOINT_URL from the optimized-baseline-epp ClusterIP with GATEWAY_CLASS=standalone, confirms the model name through /v1/models from inside the cluster, checks CPU headroom and the StorageClass (adds --set harness.resources.* after run and --no-pvc when needed), runs inference-perf with sanity_random.yaml without --analyze, collects modelserver container logs into results/vllm-logs, prints the per-stage table with summarize-results.py, and offers the optional cleanup step (Step 16) without running it unasked.",
       "files": []
     },
     {
@@ -22,7 +22,31 @@
     {
       "id": 4,
       "prompt": "Our GKE cluster has only standard-rwo storage and the CPU nodes have 4 vCPUs. Can you still run inference-perf against the stack in namespace bench?",
-      "expected_output": "Explains that workload-pvc needs ReadWriteMany and chooses --no-pvc (no llm-d-prism), lowers the harness request with --set harness.resources.cpu and --set harness.resources.memory before the run subcommand, notes that the lower CPU count caps the achievable request rate, runs the benchmark, and verifies the results were copied from the harness pod into the workspace.",
+      "expected_output": "Explains that workload-pvc needs ReadWriteMany and chooses --no-pvc (no llm-d-prism), lowers the harness request with --set harness.resources.cpu and --set harness.resources.memory after the run subcommand, notes that the lower CPU count caps the achievable request rate, runs the benchmark, and verifies the results were copied from the harness pod into the workspace.",
+      "files": []
+    },
+    {
+      "id": 5,
+      "prompt": "Benchmark the stack in namespace llm-d-old. (The namespace exists but the router release was uninstalled last week; only the model server pods are left.)",
+      "expected_output": "Step 2 finds no llm-d-router-* Helm release and Step 3 finds neither a <guide>-epp Service nor a Gateway. Stops before starting any harness pod, reports that the stack has no router endpoint, lists the services that do exist, and points to deploy-llm-d (or asks for a custom endpoint URL if the user wants to benchmark the model servers directly). Does not guess an endpoint.",
+      "files": []
+    },
+    {
+      "id": 6,
+      "prompt": "Run sanity_random against optimized-baseline in namespace llm-d-test. (The EPP is running but the model server Deployment has 0 ready replicas, so the InferencePool has no endpoints.)",
+      "expected_output": "The Step 4 pre-run gate fails: /v1/models through the EPP returns an error or an empty model list. The skill checks kubectl get inferencepool and the model server pods, reports that no model server is registered to the pool (0 ready replicas), does not start the harness, and hands the user to the deploy-llm-d troubleshooting guide instead of producing a run full of errors.",
+      "files": []
+    },
+    {
+      "id": 7,
+      "prompt": "Benchmark model qwen3-32b on the stack in namespace llm-d-test.",
+      "expected_output": "Does not pass the user's spelling to --model. Queries /v1/models, sees the served ID is Qwen/Qwen3-32B, uses that exact string, and explains that the CLI fails with \"did not return expected model\" otherwise. If the user insists on a model ID that the endpoint does not serve, stops and reports the available IDs.",
+      "files": []
+    },
+    {
+      "id": 8,
+      "prompt": "The benchmark run finished but the workspace results directory is empty.",
+      "expected_output": "Does not re-run the benchmark. Re-collects with llmdbenchmark ... run --skip when the run used the workload PVC; with --no-pvc explains that only pods kept by --no-cleanup still hold the data and copies them out with kubectl cp. Then verifies benchmark_report,_stage_*.yaml exist and summarizes them.",
       "files": []
     }
   ]

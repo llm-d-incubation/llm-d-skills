@@ -11,6 +11,14 @@ experiment directory, and prints one row per stage:
   requests (total, failures), request rate, output and total token rate,
   TTFT p50/p90/p99, TPOT and ITL mean, end-to-end latency p50/p90/p99.
 
+When the run was started with ``--monitoring``, the reports also carry
+``results.observability`` (metrics scraped from the model server and EPP pods,
+aggregated over pods), and a second table is printed per stage: KV cache usage
+(mean and p99), prefix cache hit rate, external (cross-instance) prefix cache
+hit rate, running and waiting requests, preemptions, and the EPP's pool-wide KV
+cache utilization. Without ``--monitoring`` that section is absent from the
+report and the second table says so.
+
 Usage:
     summarize-results.py <dir> [--json]
 
@@ -75,9 +83,67 @@ def summarize_report(path: Path) -> dict:
         node = lat.get(name) or {}
         return to_ms(node.get(field), node.get("units"))
 
+    obs = get(data, "results.observability", {}) or {}
+
+    def obs_stat(key: str, field: str = "mean"):
+        """Cross-pod statistic of an observability entry.
+
+        Entries carry per-pod ``components[].statistics`` and, for the metrics
+        the processor aggregates, a cross-pod ``aggregated`` block; a few
+        single-source entries carry a top-level ``statistics`` block. Prefer
+        the aggregated value, then the top-level one, then derive it from the
+        pods (mean of means, max of p99)."""
+        node = obs.get(key) or {}
+        for block in (node.get("aggregated"), node.get("statistics")):
+            if isinstance(block, dict) and block.get(field) is not None:
+                return block[field]
+        values = [
+            (c.get("statistics") or {}).get(field)
+            for c in (node.get("components") or [])
+            if isinstance(c, dict) and (c.get("statistics") or {}).get(field) is not None
+        ]
+        if not values:
+            return None
+        return max(values) if field.startswith("p") else sum(values) / len(values)
+
+    def obs_units(key: str):
+        node = obs.get(key) or {}
+        for block in (node.get("aggregated"), node.get("statistics")):
+            if isinstance(block, dict) and block.get("units"):
+                return block["units"]
+        for c in node.get("components") or []:
+            units = (c.get("statistics") or {}).get("units") if isinstance(c, dict) else None
+            if units:
+                return units
+        return None
+
+    kv_per_pod = [
+        {
+            "pod": c.get("pod"),
+            "role": c.get("role"),
+            "mean": (c.get("statistics") or {}).get("mean"),
+            "p99": (c.get("statistics") or {}).get("p99"),
+        }
+        for c in ((obs.get("vllm_kv_cache_usage_perc") or {}).get("components") or [])
+        if isinstance(c, dict)
+    ]
+
     experiment = path.parent.name
     return {
         "file": str(path),
+        "has_observability": bool(obs),
+        "kv_cache_usage_mean": obs_stat("vllm_kv_cache_usage_perc"),
+        "kv_cache_usage_p99": obs_stat("vllm_kv_cache_usage_perc", "p99"),
+        "kv_cache_usage_units": obs_units("vllm_kv_cache_usage_perc"),
+        "kv_cache_usage_per_pod": kv_per_pod,
+        "prefix_cache_hit_rate_mean": obs_stat("vllm_prefix_cache_hit_rate"),
+        "prefix_cache_hit_rate_units": obs_units("vllm_prefix_cache_hit_rate"),
+        "external_prefix_cache_hit_rate_mean": obs_stat("vllm_external_prefix_cache_hit_rate"),
+        "requests_running_mean": obs_stat("vllm_num_requests_running"),
+        "requests_waiting_mean": obs_stat("vllm_num_requests_waiting"),
+        "preemptions_total_mean": obs_stat("vllm_num_preemptions_total"),
+        "pool_kv_cache_utilization_mean": obs_stat("epp_pool_avg_kv_cache_utilization"),
+        "pool_ready_pods_mean": obs_stat("epp_pool_ready_pods"),
         "experiment": experiment,
         "stage": load.get("stage"),
         "tool": load.get("tool"),
@@ -150,6 +216,28 @@ def print_table(rows: list[dict]) -> None:
     models = sorted({r["model"] for r in rows if r.get("model")})
     if models:
         print(f"model(s): {', '.join(models)}")
+    print()
+    if not any(r.get("has_observability") for r in rows):
+        print("observability: none in these reports (start the run with --monitoring to collect KV cache usage,")
+        print("  prefix cache hit rates, queue depth and EPP pool metrics into results.observability)")
+        return
+    units = next((r["kv_cache_usage_units"] for r in rows if r.get("kv_cache_usage_units")), None) or "percent"
+    print(f"observability (collected with --monitoring; aggregated over pods; KV cache usage in {units})")
+    header2 = [
+        ("experiment", 34), ("stage", 5), ("KV mean", 8), ("KV p99", 8), ("prefix hit", 10),
+        ("ext hit", 8), ("running", 8), ("waiting", 8), ("preempt", 8), ("pool KV", 8), ("ready", 6),
+    ]
+    print(" ".join(f"{name:<{w}}" for name, w in header2))
+    for r in rows:
+        values = [
+            (r["experiment"][:34], 34), (fmt(r["stage"]), 5),
+            (fmt(r["kv_cache_usage_mean"]), 8), (fmt(r["kv_cache_usage_p99"]), 8),
+            (fmt(r["prefix_cache_hit_rate_mean"]), 10), (fmt(r["external_prefix_cache_hit_rate_mean"]), 8),
+            (fmt(r["requests_running_mean"]), 8), (fmt(r["requests_waiting_mean"]), 8),
+            (fmt(r["preemptions_total_mean"]), 8), (fmt(r["pool_kv_cache_utilization_mean"]), 8),
+            (fmt(r["pool_ready_pods_mean"]), 6),
+        ]
+        print(" ".join(f"{v:<{w}}" for v, w in values))
 
 
 def main(argv: list[str] | None = None) -> int:

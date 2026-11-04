@@ -98,7 +98,7 @@ export GATEWAY_CLASS=<istio|agentgateway|gke>   # the provider used when the Gat
 
 `--gateway-class` must be passed even in run-only mode; without it the rendered plan may not match the topology. `llmdbenchmark --spec ${SPEC} run --list-endpoints --namespace ${NAMESPACE}` prints the endpoints the CLI can detect, with ready-to-run invocations.
 
-If `kubectl get svc -n ${NAMESPACE}` shows neither service, list the services and ask the user which one fronts the model servers.
+If neither the `${GUIDE_NAME}-epp` Service nor a Gateway exists, the router is not deployed (for example the release was uninstalled while model server pods stayed behind). Stop: list the services that do exist, say that there is no router endpoint to benchmark, and point to `deploy-llm-d`. Benchmark a model server Service directly only when the user asks for it explicitly, as a custom endpoint.
 
 ---
 
@@ -112,6 +112,16 @@ kubectl run curl-probe -n ${NAMESPACE} --rm -i --restart=Never --image=cfmanteig
 ```
 
 Set `MODEL` to the returned string (for example `Qwen/Qwen3-32B`). With several models, ask the user which one to benchmark. The error `did not return expected model 'X'. Available models: ['Y']` always means this step was skipped or wrong.
+
+**Pre-run gate.** The probe must return HTTP 200 with a non-empty `data` list. Connection refused, HTTP 503, or an empty list means the router has no ready model servers behind it; do not start the harness, since every request would fail. Diagnose instead:
+
+```bash
+kubectl get inferencepool -n ${NAMESPACE}
+kubectl get pods -n ${NAMESPACE} -l llm-d.ai/guide=${GUIDE_NAME} -L llm-d.ai/role       # READY column, restarts
+kubectl logs -n ${NAMESPACE} deploy/${GUIDE_NAME}-epp -c epp --tail=50                 # endpoint discovery and picker errors
+```
+
+Report the finding (0 ready replicas, pods `Pending` or `CrashLoopBackOff`, pool without endpoints) and hand the user to the `deploy-llm-d` troubleshooting guide. Resume here once the probe succeeds.
 
 ---
 
@@ -231,7 +241,7 @@ llmdbenchmark \
     --wait-timeout   ${WAIT_TIMEOUT:-3600}
 ```
 
-`--spec`, `--workspace`, and `--non-admin` are accepted before or after `run`; `--set` and the flags below only after `run`. Optional flags: `--monitoring` scrapes the model server and EPP `/metrics` during the run and embeds them in the report (off by default); `--no-prism` skips the llm-d-prism dashboard; `--no-cleanup` keeps the harness pod and its ConfigMaps for inspection (the next run removes them); `--parallelism <n>` starts several harness pods with the same profile; `--output gs://... | s3://...` mirrors the results to cloud storage (`--output` does not accept local paths; use `--workspace`). `--analyze` is deprecated and ignored: analysis always runs inside the harness pod.
+`--spec`, `--workspace`, and `--non-admin` are accepted before or after `run`; `--set` and the flags below only after `run`. Optional flags: `--monitoring` scrapes the model server and EPP `/metrics` during the run and embeds them in the report under `results.observability` (off by default; it is the only way to get KV cache usage, prefix cache hit rates, queue depth, and pool utilization into the report and into the Step 14 table); `--no-prism` skips the llm-d-prism dashboard; `--no-cleanup` keeps the harness pod and its ConfigMaps for inspection (the next run removes them); `--parallelism <n>` starts several harness pods with the same profile; `--output gs://... | s3://...` mirrors the results to cloud storage (`--output` does not accept local paths; use `--workspace`). `--analyze` is deprecated and ignored: analysis always runs inside the harness pod.
 
 Note the workspace path printed at the start of the run; `RUN_DIR=<workspace>/runner-<timestamp>` is used below.
 
@@ -283,11 +293,11 @@ Print the per-stage table from the benchmark reports:
 python3 skills/run-llm-d-benchmark/scripts/summarize-results.py "${RUN_DIR}"
 ```
 
-It reports requests and failures, request rate, output and total token rate, TTFT p50/p90/p99, TPOT and ITL means, and end-to-end latency p50/p90/p99 per stage (`--json` for structured output). `lm-eval` produces accuracy tables in its native files instead.
+It reports requests and failures, request rate, output and total token rate, TTFT p50/p90/p99, TPOT and ITL means, and end-to-end latency p50/p90/p99 per stage. When the run used `--monitoring`, a second table follows with the pod-aggregated KV cache usage (mean and p99), prefix cache and external prefix cache hit rates, running and waiting requests, preemptions, and the EPP's pool-wide KV cache utilization; `--json` adds the per-pod KV cache statistics. Without `--monitoring` the second table states that no observability data was collected. `lm-eval` produces accuracy tables in its native files instead.
 
 ---
 
-### Step 15: Announce Completion and Offer Cleanup
+### Step 15: Announce Completion
 
 Report the run directory, the summary table, and the log directory:
 
@@ -299,16 +309,23 @@ Benchmark complete. Run directory: <RUN_DIR>
   plan/, environment/                                          rendered plan and cluster context
 ```
 
-Benchmark leftovers stay in the namespace between runs: `workload-pvc` (billed shared storage), the data-access pod, `service/llm-d-benchmark-harness`, the llm-d-prism Deployment and Service, and two ConfigMaps. Offer to remove them when the user is done benchmarking in the namespace, and only after confirmation (`--no-pvc` runs leave nothing but the ConfigMaps):
+Mention that benchmark objects stay in the namespace between runs (Step 16) and that the stack itself is removed with the `teardown-llm-d` skill.
+
+---
+
+### Step 16: Clean Up Benchmark Leftovers (optional)
+
+The CLI removes the harness pod and its ConfigMaps after each run, and keeps `workload-pvc` (billed shared storage), the data-access pod, `service/llm-d-benchmark-harness`, the llm-d-prism Deployment and Service (a Route on OpenShift), and the `llm-d-benchmark-preprocesses` and `llm-d-benchmark-run-parameters` ConfigMaps, so results and the dashboard survive between runs. `--no-cleanup` additionally keeps the harness pod and its `<harness>-profiles` and `llmdbench-harness-scripts` ConfigMaps. `--no-pvc` runs leave only ConfigMaps.
+
+Run this step only when the user is done benchmarking in the namespace, or asks for it. List first, delete after confirmation:
 
 ```bash
-kubectl delete deployment,service -n ${NAMESPACE} --ignore-not-found -l app.kubernetes.io/name=llm-d-prism   # first: it mounts the PVC
-kubectl delete -n ${NAMESPACE} --ignore-not-found pod/access-to-harness-data-workload-pvc service/llm-d-benchmark-harness \
-  pvc/workload-pvc configmap/llm-d-benchmark-preprocesses configmap/llm-d-benchmark-run-parameters
-kubectl delete pod -n ${NAMESPACE} --ignore-not-found -l app=llmdbench-harness-launcher                      # only after --no-cleanup
+bash skills/run-llm-d-benchmark/scripts/cleanup-benchmark-resources.sh ${NAMESPACE}              # read-only inventory
+bash skills/run-llm-d-benchmark/scripts/cleanup-benchmark-resources.sh ${NAMESPACE} --delete     # after confirmation
+bash skills/run-llm-d-benchmark/scripts/cleanup-benchmark-resources.sh ${NAMESPACE} --delete --keep-pvc   # keep results of earlier runs on the PVC
 ```
 
-On OpenShift add `route` to the first command. Removing the stack itself is the `teardown-llm-d` skill.
+The script deletes in the order the upstream page prescribes (llm-d-prism first, because it mounts the PVC and would otherwise leave it `Terminating`), detects the OpenShift Route API, and never touches the router release or the model servers. The stack itself is removed with the `teardown-llm-d` skill.
 
 ---
 
@@ -318,6 +335,8 @@ On OpenShift add `route` to the first command. Removing the stack itself is the 
 |---|---|
 | `did not return expected model 'X'. Available models: ['Y']` | `--model` differs from `/v1/models`. Use the exact ID (Step 4). |
 | `Could not detect endpoint for <stack>` | `--endpoint-url` missing in run-only mode. Pass it with `--gateway-class` (Step 3). |
+| No `<guide>-epp` Service and no Gateway in the namespace | The router is not deployed (release uninstalled, or the stack never had one). Stop and point to `deploy-llm-d`; do not benchmark a guessed Service. |
+| `/v1/models` probe fails (connection refused, HTTP 503) or returns an empty list | No ready model servers behind the router. Check the InferencePool, the model server pods, and the EPP logs (Step 4 pre-run gate); fix the deployment before running. |
 | `Unknown output destination: ./results` | `--output` accepts only `local`, `gs://`, `s3://`. Use `--workspace` for a local path. |
 | Harness pod `Pending`, `Insufficient cpu` or `Insufficient memory` | Default request is 16 CPUs and 32 GiB. `--set harness.resources.cpu=... --set harness.resources.memory=...` (Step 7). |
 | `Timed out after 240s waiting for workload PVC` | Slow StorageClass: `--pvc-bind-timeout 1200`; or no default class: `kubectl get sc`, `kubectl describe pvc workload-pvc`. |
