@@ -4,49 +4,32 @@ Only needed when llm-d will run in Gateway mode with a GKE-managed GatewayClass
 (`gke-l7-rilb` for VPC-internal traffic, `gke-l7-regional-external-managed` for
 internet-facing). Standalone mode (the llm-d guides' default) needs none of this.
 
-Sources:
+The commands for these steps are maintained in the documents below and are not
+copied here. Read the linked section, then run its commands with the values from
+"Placeholder mapping".
 
-* `${LLMD_PATH}/docs/infrastructure/gateway/gke.md`
+Sources of truth:
+
 * GCP: [Deploying Gateways](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/deploying-gateways)
 * GCP: [Deploy GKE Inference Gateway](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/deploy-gke-inference-gateway)
+* llm-d GKE gateway guide: `${LLMD_PATH}/docs/infrastructure/gateway/gke.md`
 
 IAM: enabling the Gateway API needs `roles/container.admin`; creating the proxy-only
 subnet needs `roles/compute.networkAdmin`. See "Required IAM Roles" in SKILL.md.
 Enabling the Gateway API is one of the two permitted mutations of an existing cluster
 (see "Guardrails" in SKILL.md) - confirm with the user before running it.
 
-## Step 1: Enable the Gateway API on the cluster
+## Procedure
 
-```bash
-gcloud container clusters update ${CLUSTER_NAME} \
-    --location=${LOCATION} \
-    --gateway-api=standard
-```
+| Step | Follow | Notes specific to this skill |
+|---|---|---|
+| 1. Check the controller requirements | [GKE Gateway controller requirements](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/deploying-gateways#requirements); for the Inference Gateway also its [requirements](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/deploy-gke-inference-gateway#gateway-controller-requirements) | Stop and report if the cluster does not meet them (VPC-native, `HttpLoadBalancing` add-on, minimum GKE version). |
+| 2. Enable the Gateway API on the cluster | [Enable Gateway API in your cluster](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/deploying-gateways#enable-gateway) | Skip if `networkConfig.gatewayApiConfig.channel` is already `CHANNEL_STANDARD`. Otherwise confirm with the user first (cluster mutation), and tell the user the doc's reconciliation time before starting. |
+| 3. Create a proxy-only subnet | [Configure a proxy-only subnet](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/deploying-gateways#configure_a_proxy-only_subnet) | Required by both regional GatewayClasses. First check for an existing one (command below) and reuse it. Take the CIDR range from the user, sized per the doc. Announce the subnet name, region, network, and range before creating. |
+| 4. Verify the Gateway API and GatewayClasses | [Verify your cluster](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/deploying-gateways#verify-internal) | Pass criteria: channel is `CHANNEL_STANDARD`, and the GatewayClass the user will deploy (`gke-l7-rilb` or `gke-l7-regional-external-managed`) is listed with controller `networking.gke.io/gateway` and `ACCEPTED: True`. |
+| 5. Gateway API Inference Extension CRDs | "Step 1: Install Gateway API and Gateway API Inference Extension CRDs" in `${LLMD_PATH}/docs/infrastructure/gateway/gke.md`; verification in `${LLMD_PATH}/docs/infrastructure/gateway/install-crds.md` | The guide states from which GKE version the CRDs are installed automatically. On earlier versions use the guide's command, with the release pinned by `${LLMD_PATH}/guides/env.sh`; do not hardcode a version. |
 
-Per the GCP doc, this installs the Gateway API Standard Channel CRDs; reconciliation can
-take up to 45 minutes. Confirm with:
-
-```bash
-gcloud container clusters describe ${CLUSTER_NAME} --location=${LOCATION} --format json
-# look for networkConfig.gatewayApiConfig.channel == "CHANNEL_STANDARD"
-```
-
-## Step 2: Create a proxy-only subnet
-
-Both GKE regional load balancers (`gke-l7-rilb` and `gke-l7-regional-external-managed`)
-require a proxy-only subnet in the cluster's region and VPC:
-
-```bash
-gcloud compute networks subnets create ${PROXY_SUBNET_NAME} \
-    --purpose=REGIONAL_MANAGED_PROXY \
-    --role=ACTIVE \
-    --region=${REGION} \
-    --network=${VPC_NETWORK_NAME} \
-    --range=${CIDR_RANGE}
-```
-
-Per the GCP doc, the range must be `/26` or larger (at least 64 proxy IPs); `/23` is
-recommended. Check whether one already exists before creating:
+Check for an existing proxy-only subnet before step 3 (not part of the GCP procedure):
 
 ```bash
 gcloud compute networks subnets list \
@@ -54,35 +37,17 @@ gcloud compute networks subnets list \
     --format="value(name,region,network)"
 ```
 
-## Step 3: Verify the GatewayClasses
+## Placeholder mapping
 
-```bash
-kubectl get gatewayclass
-```
+| Placeholder in the GCP doc | Value in this skill |
+|---|---|
+| `CLUSTER_NAME` | `${CLUSTER_NAME}` |
+| `CLUSTER_LOCATION` | `${LOCATION}` |
+| `COMPUTE_REGION` | Region of the cluster (`${LOCATION}` for a regional cluster, its region for a zonal one) |
+| `VPC_NETWORK_NAME` | The cluster's VPC: `gcloud container clusters describe ${CLUSTER_NAME} --location=${LOCATION} --format='value(network)'` |
+| `SUBNET_NAME`, `CIDR_RANGE` | Ask the user |
 
-Expected (GCP doc): classes such as `gke-l7-rilb` and `gke-l7-regional-external-managed`
-with controller `networking.gke.io/gateway` and `ACCEPTED: True`.
-
-## Step 4: Gateway API Inference Extension CRDs
-
-From the llm-d GKE gateway guide: GKE `1.34.0-gke.1626000` or later automatically
-installs all GA CRDs for Gateway API and the Gateway API Inference Extension - nothing
-to do. On earlier versions, install manually:
-
-```bash
-GAIE_VERSION=v1.5.0
-kubectl apply -f https://github.com/kubernetes-sigs/gateway-api-inference-extension/releases/download/${GAIE_VERSION}/v1-manifests.yaml
-```
-
-(When deploying via a Well-Lit Path guide, use the `${GAIE_VERSION}` pinned by
-`${LLMD_PATH}/guides/env.sh` instead of hardcoding.)
-
-Verify:
-
-```bash
-kubectl api-resources --api-group=gateway.networking.k8s.io
-kubectl api-resources --api-group=inference.networking.k8s.io
-```
+## Out of scope
 
 The Gateway itself (`llm-d-inference-gateway`) is NOT created by this skill - it is
 deployed at llm-d install time via
