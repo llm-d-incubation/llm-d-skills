@@ -59,6 +59,10 @@ From the llm-d GKE guide ("Verify DRA Device Readiness") and the GCP DRANET doc.
 
    Delete the test pod and template afterwards.
 
+5. Only if the optional gIB step (3.3 in [dra-dranet-setup.md](dra-dranet-setup.md)) was
+   applied: run checks 3 and 4 of the Path B section below. Skip otherwise; the
+   pd-disaggregation guide does not need gIB.
+
 ## Path B: Multi-networking + gIB
 
 1. Multi-networking CRs exist, one gvnic + eight rdma (names must be exactly
