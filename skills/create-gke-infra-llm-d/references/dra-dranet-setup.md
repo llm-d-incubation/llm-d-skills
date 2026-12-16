@@ -11,6 +11,7 @@ Sources:
 * GCP: [Set up GPU DRA](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/set-up-dra)
 * GCP: [GKE managed DRANET](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/allocate-network-resources-dra)
 * GCP: [AI Hypercomputer custom GKE cluster](https://docs.cloud.google.com/ai-hypercomputer/docs/create/gke-ai-hypercompute-custom)
+* GCP: [Configure GPUDirect RDMA with the automated NCCL installer](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/automated-rdma-nccl-installer) (optional step 3.3 only)
 
 The llm-d guide notes: GPU DRA is not yet fully managed by GKE and requires manual node
 label configuration and driver installation. Managed DRANET requires support for both
@@ -119,6 +120,51 @@ helm install nvidia-dra-driver-gpu nvidia/nvidia-dra-driver-gpu \
 Note (GCP DRA doc): `nvidiaDriverRoot` is `/home/kubernetes/bin/nvidia/` on COS;
 on Ubuntu nodes it is `/opt/nvidia`.
 
+### 3.3 gIB / NCCL RDMA binaries (optional; only for workloads that mount host gIB)
+
+Not required for the pd-disaggregation guide. Its GKE overlay does not mount
+`/usr/local/gib`: KV cache transfer between prefill and decode pods uses the NIXL
+connector, not NCCL, and llm-d states that gIB is generally not required for inference
+workloads (`${LLMD_PATH}/guides/recipes/modelserver/components/disable-gke-nccl-tuner-patch/README.md`).
+Do not install it by default; ask the user.
+
+Install it only when a workload on this node pool mounts the host directory
+`/home/kubernetes/bin/gib`, that is, a multi-node NCCL workload configured like the
+wide-ep GKE overlay (`NCCL_NET=gIB` with that hostPath volume).
+
+An NCCL test of the fabric is not a reason to install it. The diagnostic image used by
+Google's two-node NCCL all-gather test (`nccl-plugin-gib-diagnostic`, checked for tag
+`v1.1.1`) installs the `nccl-gib` package and contains its own `/usr/local/gib`: the
+launcher scripts, the gIB plugins, and an NCCL core. Google's A3 Ultra / A4 test manifests
+mount the host directory over it. Without that `gib` volume and mount the test uses the
+in-image copy, which is how Google's A4X manifest (`nccl-test-imex-a4x.yaml`) runs. For a
+fabric test on this path, remove the `gib` volume and mount from the manifest instead of
+installing gIB on the nodes. This is derived from the image contents; it has not been run
+on a live A3 Ultra / A4 cluster of this path, so report the result to the user either way.
+
+The host directory exists only after one of the following has run:
+
+* Manual: the installer DaemonSet, as in [multinet-rdma-setup.md](multinet-rdma-setup.md)
+  Step 5 (same manifest; its node affinity selects `nvidia-h200-141gb` and `nvidia-b200`
+  nodes). GCP: [Install the RDMA binary and configure NCCL](https://docs.cloud.google.com/ai-hypercomputer/docs/create/gke-ai-hypercompute-custom#install-rdma-configure-nccl).
+* Automated: the node pool option described in GCP
+  [Configure GPUDirect RDMA with the automated NCCL installer](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/automated-rdma-nccl-installer),
+  which combines the installer with managed DRANET. Check that doc's limitations (GKE
+  version, release channel, machine types, node image) first. Its node pool example uses
+  a GKE-managed GPU driver version, not `gpu-driver-version=disabled` as in Step 2; that
+  doc does not cover the GPU DRA node pool of this path, so use the manual DaemonSet
+  unless the user has confirmed the combination.
+
+Consequences of installing it, to surface at hand-off:
+
+* It changes the node, not only the pods that mount it: besides `/home/kubernetes/bin/gib`,
+  the DaemonSet copies the gIB NCCL plugin libraries into the node's NVIDIA driver library
+  directory (`/home/kubernetes/bin/nvidia/lib64`).
+* Engines try to load the gIB NCCL tuner plugin and fail unless it is disabled
+  (`NCCL_TUNER_PLUGIN=none`; the README above has the full fix). The pd-disaggregation
+  GKE overlay already sets `NCCL_TUNER_PLUGIN=none`; manual deployments must add it.
+* vLLM 0.11.0+ needs gIB 1.10+ (see "Known Issues" in SKILL.md).
+
 ## Step 4: Verify
 
 See [validation.md](validation.md), Path A section. The short version:
@@ -158,5 +204,6 @@ spec:
 
 The overlay also sets `UCX_IB_ROCE_REACHABILITY_MODE=all`, adds `nvidia.com/gpu`
 tolerations, removes the classic `nvidia.com/gpu` resource requests (DRA claims replace
-them), and pulls in the `disable-gke-nccl-tuner-patch` component. Nothing to do here at
-infra time; this is what deploy-time consumes.
+them), and sets `NCCL_TUNER_PLUGIN=none` (the setting the `disable-gke-nccl-tuner-patch`
+component applies to other workload kinds). Nothing to do here at infra time; this is what
+deploy-time consumes.

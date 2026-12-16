@@ -140,7 +140,7 @@ Then hand off:
 
 These bite at *deploy* time but are caused by *infrastructure* choices, so surface them at hand-off:
 
-* **gIB 1.10+ required for vLLM 0.11.0+** (NCCL 2.27). Use at least the RDMA installer DaemonSet version from [container-engine-accelerators PR #511](https://github.com/GoogleCloudPlatform/container-engine-accelerators/pull/511). Path B only.
+* **gIB 1.10+ required for vLLM 0.11.0+** (NCCL 2.27). Use at least the RDMA installer DaemonSet version from [container-engine-accelerators PR #511](https://github.com/GoogleCloudPlatform/container-engine-accelerators/pull/511). Applies to Path B, and to Path A only if the optional gIB step (3.3 in [references/dra-dranet-setup.md](references/dra-dranet-setup.md)) was applied.
 * **NCCL tuner crash when gIB is installed**: engines fail with `NCCL_TUNER_CONFIG_PATH` errors unless `NCCL_TUNER_PLUGIN=none` and `NCCL_NET_PLUGIN=""` are set. The llm-d GKE overlays apply this automatically via the `disable-gke-nccl-tuner-patch` component; only manual deployments need to add it.
 * **`LD_LIBRARY_PATH` must include `/usr/local/nvidia/lib64`** in custom vLLM images, or vLLM fails with `Failed to infer device type` (llm-d images already carry the fix).
 * **DeepEP / NVSHMEM (wide-ep) needs GPU-initiated RDMA**: pods must run `privileged: true`, or the node needs `PeerMappingOverride=1` via a manual GPU driver installation. Set `NVSHMEM_DISABLE_GDRCOPY=1` per the llm-d guide.
