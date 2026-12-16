@@ -72,7 +72,7 @@ def summarize_report(path: Path) -> dict:
     load = get(data, "scenario.load.standardized", {}) or {}
     agg = get(data, "results.request_performance.aggregate", {}) or {}
     lat = agg.get("latency", {}) or {}
-    thr = agg.get("throughput", {}) or {}
+    tput = agg.get("throughput", {}) or {}
     req = agg.get("requests", {}) or {}
 
     def stat(block: dict, name: str, field: str):
@@ -151,9 +151,9 @@ def summarize_report(path: Path) -> dict:
         "concurrency": load.get("concurrency"),
         "requests_total": req.get("total"),
         "requests_failed": req.get("failures"),
-        "request_rate_mean": stat(thr, "request_rate", "mean"),
-        "output_token_rate_mean": stat(thr, "output_token_rate", "mean"),
-        "total_token_rate_mean": stat(thr, "total_token_rate", "mean"),
+        "request_rate_mean": stat(tput, "request_rate", "mean"),
+        "output_token_rate_mean": stat(tput, "output_token_rate", "mean"),
+        "total_token_rate_mean": stat(tput, "total_token_rate", "mean"),
         "ttft_ms_p50": lat_ms("time_to_first_token", "p50"),
         "ttft_ms_p90": lat_ms("time_to_first_token", "p90"),
         "ttft_ms_p99": lat_ms("time_to_first_token", "p99"),
